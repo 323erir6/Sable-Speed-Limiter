@@ -12,7 +12,7 @@ description='''Server-authoritative linear speed limiter for Sable physical cons
 [[dependencies.sable_speed_limiter]]
 modId="neoforge"
 type="required"
-versionRange="[21.1.228,22)"
+versionRange="[21.1.248,22)"
 ordering="NONE"
 side="SERVER"
 
@@ -26,7 +26,7 @@ side="SERVER"
 [[dependencies.sable_speed_limiter]]
 modId="sable"
 type="required"
-versionRange="[2.0.3,2.0.4)"
+versionRange="[${sable_version},2.0.6)"
 ordering="AFTER"
 side="SERVER"
 
