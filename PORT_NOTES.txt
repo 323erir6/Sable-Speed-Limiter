@@ -1,0 +1,9 @@
+Sable Speed Limiter 1.1.0 port target
+
+Minecraft: 1.21.1
+NeoForge: 21.1.248
+Sable: 2.0.5
+Java: 21
+
+The build uses the Sable 2.0.5 NeoForge JAR and its bundled sable-companion-common dependency.
+The limiter remains server-authoritative and applies its correction on Sable physics substeps.
