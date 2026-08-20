@@ -1,0 +1,151 @@
+name: Build Sable Speed Limiter
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'build/libs/**'
+      - 'build-action.log'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Resolve versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          MOD_VERSION="$(sed -n 's/^mod_version=//p' gradle.properties | tr -d '\r')"
+          SABLE_VERSION="$(sed -n 's/^sable_version=//p' gradle.properties | tr -d '\r')"
+          test -n "$MOD_VERSION"
+          test -n "$SABLE_VERSION"
+          echo "MOD_VERSION=$MOD_VERSION" >> "$GITHUB_ENV"
+          echo "SABLE_VERSION=$SABLE_VERSION" >> "$GITHUB_ENV"
+          echo "MOD_JAR=build/libs/sable-speed-limiter-$MOD_VERSION.jar" >> "$GITHUB_ENV"
+
+      - name: Download Sable
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_DIR="${SABLE_VERSION//./_}"
+          mkdir -p "../_deps_sable_${VERSION_DIR}" ../_deps_sable
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          version_number = os.environ['SABLE_VERSION']
+          params = urllib.parse.urlencode({
+              'game_versions': json.dumps(['1.21.1']),
+              'loaders': json.dumps(['neoforge']),
+          })
+          url = 'https://api.modrinth.com/v2/project/sable/version?' + params
+          req = urllib.request.Request(url, headers={'User-Agent': 'Sable-Speed-Limiter-GitHub-Actions/1.1'})
+          with urllib.request.urlopen(req) as response:
+              versions = json.load(response)
+
+          version = next(
+              (v for v in versions if str(v.get('version_number', '')).startswith(version_number)),
+              None,
+          )
+          if version is None:
+              raise SystemExit(f'Sable {version_number} for NeoForge 1.21.1 was not found on Modrinth')
+
+          files = version.get('files') or []
+          primary = next((f for f in files if f.get('primary')), files[0] if files else None)
+          if primary is None:
+              raise SystemExit(f'Sable {version_number} has no downloadable files')
+
+          version_dir = version_number.replace('.', '_')
+          output = f'../_deps_sable_{version_dir}/sable-neoforge-1.21.1-{version_number}.jar'
+          print('Selected Sable:', version.get('version_number'))
+          print('Downloading:', primary['filename'])
+          urllib.request.urlretrieve(primary['url'], output)
+          PY
+
+      - name: Extract Sable Companion
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_DIR="${SABLE_VERSION//./_}"
+          SABLE_JAR="../_deps_sable_${VERSION_DIR}/sable-neoforge-1.21.1-${SABLE_VERSION}.jar"
+          COMPANION_PATH="$(jar tf "$SABLE_JAR" | grep 'META-INF/jarjar/sable-companion-common-1.21.1-.*\.jar' | head -n 1)"
+          test -n "$COMPANION_PATH"
+          (cd ../_deps_sable && jar xf "$GITHUB_WORKSPACE/$SABLE_JAR" "$COMPANION_PATH")
+          mkdir -p ../_deps_sable/META-INF/jarjar
+          if [ "$COMPANION_PATH" != "META-INF/jarjar/sable-companion-common-1.21.1-1.6.0.jar" ]; then
+            cp "../_deps_sable/$COMPANION_PATH" ../_deps_sable/META-INF/jarjar/sable-companion-common-1.21.1-1.6.0.jar
+          fi
+          test -f ../_deps_sable/META-INF/jarjar/sable-companion-common-1.21.1-1.6.0.jar
+
+      - name: Build mod
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          {
+            echo '=== Java ==='
+            java -version
+            echo '=== Gradle ==='
+            ./gradlew --version
+            echo '=== Build ==='
+            ./gradlew --no-daemon clean build
+          } 2>&1 | tee build-action.log
+
+      - name: Verify built JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "$MOD_JAR"
+          jar tf "$MOD_JAR" | grep -q 'ua/ivan/sablespeedlimiter/SableSpeedLimiter.class'
+          jar tf "$MOD_JAR" | grep -q 'ua/ivan/sablespeedlimiter/SpeedLimiterConfig.class'
+          jar tf "$MOD_JAR" | grep -q 'ua/ivan/sablespeedlimiter/SpeedLimiterHandler.class'
+          jar tf "$MOD_JAR" | grep -q 'META-INF/neoforge.mods.toml'
+          unzip -p "$MOD_JAR" META-INF/neoforge.mods.toml | grep -q 'versionRange="\[2.0.5,2.0.6)"'
+          unzip -p "$MOD_JAR" META-INF/neoforge.mods.toml | grep -q 'versionRange="\[21.1.248,22)"'
+          echo 'JAR verification passed.' | tee -a build-action.log
+
+      - name: Commit built JAR
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f "$MOD_JAR"
+          if git diff --cached --quiet; then
+            echo 'Built JAR is already up to date.'
+          else
+            git commit -m "Build Sable Speed Limiter $MOD_VERSION for Sable $SABLE_VERSION"
+            git push
+          fi
+
+      - name: Commit build log
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          test -f build-action.log || echo 'Build stopped before Gradle execution.' > build-action.log
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git add -f build-action.log
+          git commit -m 'Record Sable Speed Limiter build result' || exit 0
+          git push
